@@ -229,17 +229,23 @@ try:
                         return parsed.strftime("%H:%M") if not pd.isna(parsed) else text
 
                     if not dsm_df.empty:
-                        dsm_lookup = dsm_df[["time_label"]].copy()
+                        dsm_lookup = dsm_df.copy()
                         dsm_lookup["time_label"] = dsm_lookup["time_label"].astype(str).str.strip().map(normalize_time_label)
                         derived_df["time_label"] = derived_df["time_label"].astype(str).str.strip().map(normalize_time_label)
+
+                        # Keep every DSM field aligned with the matching row instead of
+                        # assigning it to the lookup frame by an unrelated index.
                         for col in dsm_fields:
-                            dsm_lookup[col] = dsm_df[col] if col in dsm_df.columns else ""
-                        dsm_lookup = dsm_lookup.drop_duplicates(subset=["time_label"], keep="last")
+                            if col not in dsm_lookup.columns:
+                                dsm_lookup[col] = ""
+                        dsm_lookup = dsm_lookup[["time_label"] + dsm_fields]
+                        dsm_lookup = dsm_lookup.drop_duplicates(subset=["time_label"], keep="first")
                         derived_df = derived_df.drop(columns=dsm_fields, errors="ignore")
                         derived_df = derived_df.merge(
                             dsm_lookup,
                             on="time_label",
-                            how="left"
+                            how="left",
+                            validate="many_to_one"
                         )
                     else:
                         for col in dsm_fields:
@@ -579,14 +585,22 @@ try:
         st.session_state.cleanup_requested = True
 
     if st.session_state.get("cleanup_requested"):
-        st.warning("This will delete all raw_data, nifty_data, trade_logs, and trade_state entries. This action cannot be undone. Click below to confirm.")
+        protected_collections = {"notify_service", "notification_logs"}
+        collections_to_clean = sorted(
+            name for name in db.list_collection_names()
+            if name not in protected_collections
+        )
+        st.warning(
+            "This will delete entries from all MongoDB collections except "
+            "notify_service and notification_logs: "
+            f"{', '.join(collections_to_clean)}. "
+            "This action cannot be undone. Click below to confirm."
+        )
         col_confirm, col_cancel = st.columns([1, 1])
         with col_confirm:
             if st.button("Confirm Cleanup", type="primary"):
-                db["raw_data"].delete_many({})
-                db["nifty_data"].delete_many({})
-                db["trade_logs"].delete_many({})
-                db["trade_state"].delete_many({})
+                for collection_name in collections_to_clean:
+                    db[collection_name].delete_many({})
                 st.session_state.cleanup_requested = False
                 st.success("Cleanup complete.")
                 st.rerun()
